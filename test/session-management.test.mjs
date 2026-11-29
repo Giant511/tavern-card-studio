@@ -61,7 +61,7 @@ let admin = null;
 let alice = null;
 let bob = null;
 
-function request(path, { method = 'GET', body, token } = {}) {
+function request(path, { method = 'GET', body, token, headers } = {}) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8');
     const req = httpRequest(
@@ -73,6 +73,7 @@ function request(path, { method = 'GET', body, token } = {}) {
         headers: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
+          ...(headers ?? {}),
         },
       },
       (res) => {
@@ -568,4 +569,75 @@ test('★★★★ 同一设备重新登录：旧会话被 replaced，设备列�
 
   const oldRefresh = await refresh(first.json.refreshToken);
   assert.equal(oldRefresh.status, 401, '旧会话必须失效，否则"被顶掉"只是列表里看不见');
+});
+
+test('★★★★ 设备标识去重：换 IP / 换 UA 仍是同一台设备，只保留一行', async () => {
+  /*
+   * 功能：客户端登录时带 deviceId，服务端按它顶掉同设备的旧会话。
+   *
+   * 注意事项：这条判据刻意让两次登录用不同的 UA —— 只按 IP + UA 去重的实现
+   * 会在这里留下两行；设备标识命中时只该剩一行，且新行带着 deviceName。
+   *
+   * 踩过的坑：用户 2026-11-28 报「同一个设备出现多个设备」。同一台手机换
+   * Wi-Fi/流量后 UA 里的版本号也可能变，靠 UA 判定必然堆行。
+   */
+  const ua = 'TavernCardStudio/0.2.4 Android';
+  const freshName = `device_user_${String(Date.now())}`;
+  const fresh = await request('/api/auth/register', {
+    method: 'POST',
+    body: { username: freshName, password: 'device-pass-123' },
+    headers: { 'User-Agent': ua },
+  });
+  assert.ok(fresh.status === 201 || fresh.status === 200, `注册设备测试账户失败：${fresh.text}`);
+
+  const firstDevice = await request('/api/auth/login', {
+    method: 'POST',
+    body: {
+      username: freshName,
+      password: 'device-pass-123',
+      deviceId: 'device-alpha',
+      deviceName: 'Android · Alpha',
+    },
+    headers: { 'User-Agent': ua },
+  });
+  assert.equal(firstDevice.status, 200, firstDevice.text);
+
+  const otherDevice = await request('/api/auth/login', {
+    method: 'POST',
+    body: {
+      username: freshName,
+      password: 'device-pass-123',
+      deviceId: 'device-beta',
+      deviceName: 'Android · Beta',
+    },
+    headers: { 'User-Agent': ua },
+  });
+  assert.equal(otherDevice.status, 200, otherDevice.text);
+
+  const before = await request('/api/account/sessions', { token: otherDevice.json.accessToken });
+  assert.equal(before.status, 200, before.text);
+  assert.equal(before.json.items.length, 2, '两台不同设备应各自保留一行');
+
+  const again = await request('/api/auth/login', {
+    method: 'POST',
+    body: {
+      username: freshName,
+      password: 'device-pass-123',
+      deviceId: 'device-alpha',
+      deviceName: 'Android · Alpha',
+    },
+    // 同一台手机重登时 UA 变了：只有 deviceId 能把它认回来
+    headers: { 'User-Agent': 'TavernCardStudio/0.2.4 Android (updated)' },
+  });
+  assert.equal(again.status, 200, again.text);
+
+  const after = await request('/api/account/sessions', { token: again.json.accessToken });
+  assert.equal(after.status, 200, after.text);
+  assert.equal(after.json.items.length, 2, `同设备重登后应仍是 2 行，实际 ${String(after.json.items.length)} 行`);
+  const alphaRows = after.json.items.filter((row) => row.deviceName === 'Android · Alpha');
+  assert.equal(alphaRows.length, 1, '同一 deviceId 只能留下一行');
+  assert.equal(alphaRows[0].userAgent, 'TavernCardStudio/0.2.4 Android (updated)', '应保留最新一次登录');
+
+  const stale = await refresh(firstDevice.json.refreshToken);
+  assert.equal(stale.status, 401, '被顶掉的旧 refresh 必须失效');
 });

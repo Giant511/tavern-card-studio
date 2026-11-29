@@ -1,12 +1,14 @@
 /**
- * 功能：桌面端「登录设备」的判据 —— 纯逻辑（UA/时间/排序）+ 接线（面板真的挂了这三条）。
+ * 功能：登录设备的判据 —— 纯逻辑（UA/时间/排序）+ 桌面与安卓两端的接线。
  *
  * 注意事项：
  *   - `session-view.ts` 是纯函数，这里直接 import 源码跑（Node 类型剥离），不起浏览器；
- *   - 源码判据只认 `data-role` 与 API 调用，不认文案排版 —— 改文案不该让判据红；
- *   - 移动端必须**没有**这块（与账户自助同一条挂账纪律），所以最后一条是反向断言。
+ *   - 源码判据只认 `data-role` 与 API 调用，不认文案排版，改文案不该让判据红；
+ *   - 桌面端区块在 `account-dialog.ts`，安卓端在 `repo-page.ts`，两端共用同一套接口。
  *
- * 踩过的坑：无（首次实现）。
+ * 踩过的坑：安卓端最初没有这块，最后一条写成反向断言。v0.2.4 加账户页时如果不反转，
+ * 新功能永远判不出来。另外 `innerHTML` 判据要判赋值（`= innerHTML`），
+ * 判裸字符串会撞上讲解它的注释。
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -121,8 +123,29 @@ test('★★★ 客户端 API 走账户会话端点，且不自己拼鉴权头',
   assert.ok(client.includes('encodeURIComponent(sessionId)'), '会话 id 必须转义后再进路径');
 });
 
-test('★★★★ 安卓端不许有这块（挂账，与账户自助同一条纪律）', () => {
-  const shell = read('client/src/chat/shell.ts');
-  assert.ok(!shell.includes('account-sessions'), '移动端出现了登录设备 UI，违反挂账决定');
-  assert.ok(!shell.includes('revokeOtherSessions'), '移动端调用了退出其它设备');
+test('★★★★ 安卓端点也要有登录设备（2026-11-28 用户要求，不再是挂账）', () => {
+  const page = read('client/src/chat/repo-page.ts');
+  for (const role of [
+    'account-sessions',
+    'account-session-row',
+    'account-session-current',
+    'account-session-revoke',
+    'account-sessions-revoke-others',
+    'account-sessions-refresh',
+  ]) {
+    assert.ok(page.includes(`'${role}'`), `安卓账户页缺 data-role：${role}`);
+  }
+  assert.match(page, /onLoadSessions\(/, '安卓账户页没有拉会话列表');
+  assert.match(page, /onRevokeSession\(/, '安卓账户页没有单台退出');
+  assert.match(page, /onRevokeOthers\(/, '安卓账户页没有退出其它设备');
+  assert.ok(page.includes("'账户'"), 'Tab 页标题应改成「账户」');
+  assert.ok(page.includes('repo-account-change-password'), '缺账户自助的改密码入口');
+  assert.ok(page.includes('repo-account-rename'), '缺账户自助的改用户名入口');
+  assert.ok(page.includes('repo-account-uid'), '缺 UID 展示');
+  assert.doesNotMatch(page, /\.innerHTML\s*=/, '账户页不许用 innerHTML');
+
+  const actions = read('client/src/chat/repo-actions.ts');
+  assert.match(actions, /fetchAccountSessions\(/, '安卓没有接账户会话 API');
+  assert.match(actions, /revokeOtherSessions\(/, '安卓没有接退出其它设备');
+  assert.match(actions, /changeAccountPassword\(/, '安卓没有接改密码');
 });

@@ -409,6 +409,8 @@ export function registerAccountRoutes(router: Registrar, deps: AccountRouteDeps)
         expiresAt: row.expires_at,
         ip: row.ip,
         userAgent: row.user_agent,
+        /** 客户端自报的机型名；老会话为空串，客户端退回按 UA 猜 */
+        deviceName: row.device_name,
         /** 是不是发起这次请求的那台设备 —— 界面上要能区分"当前设备" */
         current: row.id === caller.sessionId,
       })),

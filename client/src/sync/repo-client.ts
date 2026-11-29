@@ -300,6 +300,8 @@ export interface AccountSession {
   expiresAt: string;
   ip: string;
   userAgent: string;
+  /** 客户端自报的机型名；老会话为空串 */
+  deviceName: string;
   current: boolean;
 }
 
@@ -316,6 +318,7 @@ function toAccountSession(value: unknown): AccountSession | null {
     expiresAt: text('expiresAt'),
     ip: text('ip'),
     userAgent: text('userAgent'),
+    deviceName: text('deviceName'),
     current: row['current'] === true,
   };
 }

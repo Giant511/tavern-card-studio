@@ -54,7 +54,7 @@ export interface TabDef {
 export const TABS: readonly TabDef[] = [
   { id: 'chat', label: '聊天', icon: '💬' },
   { id: 'cards', label: '卡片', icon: '🗂' },
-  { id: 'repo', label: '仓库', icon: '☁️' },
+  { id: 'repo', label: '账户', icon: '👤' },
   { id: 'me', label: '我的', icon: '⚙️' },
 ];
 

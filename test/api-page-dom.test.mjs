@@ -404,3 +404,26 @@ test('★★ 旧的"两处设置分工"说明必须撤掉（它已经不再成�
 
   assert.equal(text.includes('不会影响这里'), false, '这句旧说明必须撤掉（采样现在就在 ST 设置里）');
 });
+
+test('★★ 接口源改成下拉：选项齐全、行列表隐藏、切源换配置', () => {
+  const doc = makeDoc();
+  const page = renderApiPage(doc, fakeBridge(), DEFAULT_API_STATE, { onSave: async () => {} });
+
+  const select = byRole(page, 'source-select')[0];
+  assert.ok(select !== undefined, '接口类型下拉必须在');
+  assert.equal(select.value, DEFAULT_API_STATE.source, '下拉初值要等于当前源');
+
+  const options = findAll(select, (n) => n.tagName === 'OPTION');
+  assert.equal(options.length, CHAT_SOURCES.length, '每个源都要有一个选项');
+
+  for (const source of CHAT_SOURCES) {
+    assert.equal(bySource(page, source)[0].hidden, true, `${source} 那一行应当隐藏，只留下拉`);
+  }
+
+  /* 切到另一个源：当前面板的字段与 key 状态要跟着换 */
+  select.value = 'groq';
+  select.fire('change');
+  assert.equal(bySource(page, 'groq')[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(bySource(page, 'openai')[0].getAttribute('aria-pressed'), 'false');
+  assert.ok(byRole(page, 'model-input').length >= 1, '切源后仍要有模型输入');
+});

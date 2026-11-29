@@ -191,12 +191,48 @@ export function renderApiPage(
 
   // ── ① 接口类型（六个） ──
   const sourceNote = el(doc, 'p', 'nb-note');
-  sourceNote.textContent = '选一个接口。需要别的服务就选「自定义（OpenAI 兼容）」，填它的地址。';
+  sourceNote.textContent = '需要别的服务就选「自定义（OpenAI 兼容）」，填它的地址。';
   body.append(sourceNote);
 
   const sourceList = el(doc, 'div');
   sourceList.setAttribute('data-role', 'source-list');
   let currentSource: StChatSource = initial.source;
+
+  /*
+   * 服务商从"六行并列、点一行展开"改成下拉（2026-11-29 用户要求）。
+   *
+   * 原来的六行加各自的展开区把页面撑得很长，用户改完模型名或 key
+   * 还要往下滑一屏才看到「保存」。现在一行下拉 + 一块配置，
+   * 保存按钮就在配置下面。
+   *
+   * 行列表仍然留在 DOM 里（hidden），只是不再显示：草稿、key 暂存、
+   * 每源独立的 panel 都还按原来的结构工作，切源只换显示的那一块。
+   */
+  const sourceField = el(doc, 'label', 'nb-field');
+  const sourceLabel = el(doc, 'span', 'nb-field-label');
+  sourceLabel.textContent = '接口类型';
+  const sourceSelect = el(doc, 'select', 'nb-input nb-select') as unknown as HTMLSelectElement;
+  sourceSelect.setAttribute('data-role', 'source-select');
+  for (const source of CHAT_SOURCES) {
+    const option = el(doc, 'option') as unknown as HTMLOptionElement;
+    option.value = source;
+    const missing = callbacks.hasKeyFor?.(source) !== true;
+    option.textContent = missing
+      ? `${CHAT_SOURCE_LABELS[source].label}（未配 key）`
+      : CHAT_SOURCE_LABELS[source].label;
+    (sourceSelect as unknown as { append: (...nodes: unknown[]) => void }).append(option);
+  }
+  sourceSelect.value = currentSource;
+  const sourceHint = el(doc, 'span', 'nb-field-hint');
+  sourceHint.textContent = '只显示当前接口的配置。';
+  sourceField.append(sourceLabel, sourceSelect as unknown as ElLike, sourceHint);
+  body.append(sourceField);
+  sourceSelect.addEventListener?.('change', () => {
+    const next = (sourceSelect.value ?? '') as StChatSource;
+    if (!isSupportedChatSource(next)) return;
+    currentSource = next;
+    expandSource(next);
+  });
 
   /*
    * ── 每个源各自的草稿 ──
@@ -676,6 +712,9 @@ export function renderApiPage(
     item.setAttribute('data-role', 'source-item');
     item.setAttribute('aria-pressed', String(source === currentSource));
     item.setAttribute('aria-expanded', 'false');
+    /* 行列表只服务于内部状态，界面上由上面的下拉承担选择 */
+    item.hidden = true;
+    item.setAttribute('hidden', '');
 
     const main = el(doc, 'span', 'nb-listitem-main');
     const name = el(doc, 'span', 'nb-listitem-title');
@@ -751,13 +790,14 @@ export function renderApiPage(
     item.append(main, chevron);
 
     // 展开区：与选项行同级，插在它后面（"就地展开"的视觉就是它紧贴在该行下方）
-    const panel = el(doc, 'div', 'nb-acc-panel');
+    const panel = el(doc, 'div', 'nb-config-card');
     panel.setAttribute('data-role', 'source-panel');
     panel.hidden = true;
 
     const row: SourceRow = { source, button: item, panel, panelExpanded: false };
     sourceRows.push(row);
 
+    /* 行已隐藏，保留点击处理器是为了旧的键盘/测试路径仍能切源 */
     item.addEventListener('click', () => {
       /*
        * 手风琴语义：点已展开的 → 收起；点别的 → 展开它并收起原来那个。

@@ -17,6 +17,8 @@ export interface AccountSessionLike {
   expiresAt: string;
   ip: string;
   userAgent: string;
+  /** 客户端自报的机型名；老会话没有这个字段，退回解析 UA */
+  deviceName?: string;
   current: boolean;
 }
 
@@ -100,8 +102,13 @@ export function describeSession(
   now: number = Date.now(),
 ): { title: string; meta: string } {
   const ip = (item.ip ?? '').trim();
+  const reported = (item.deviceName ?? '').trim();
   return {
-    title: summarizeUserAgent(item.userAgent),
+    /*
+     * 优先用客户端自报的机型名：UA 只能给出「Android」，同一账号下几台
+     * 安卓机看起来一模一样，用户没法判断该踢哪台。
+     */
+    title: reported === '' ? summarizeUserAgent(item.userAgent) : reported,
     meta: `${ip === '' ? 'IP 未知' : ip} · 最近活动 ${describeLastSeen(item.lastSeenAt, now)}`,
   };
 }

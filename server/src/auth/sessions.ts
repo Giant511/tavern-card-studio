@@ -32,6 +32,10 @@ export interface SessionRow {
   last_seen_at: string | null;
   user_agent: string;
   ip: string;
+  /** 客户端生成的安装级标识；老会话为空串 */
+  device_id: string;
+  /** 给人看的设备名（如「Android · Pixel 7」）；老会话为空串 */
+  device_name: string;
 }
 
 export function hashRefreshToken(token: string): string {
@@ -48,6 +52,10 @@ export interface CreateSessionInput {
   refreshTokenTtlSeconds: number;
   userAgent?: string;
   ip?: string;
+  /** 客户端生成的安装级标识（空串表示老客户端/管理面板没传） */
+  deviceId?: string;
+  /** 给人看的设备名，用于「登录设备」列表 */
+  deviceName?: string;
   now?: Date;
   /** 注入以便测试（默认新 uuid） */
   id?: string;
@@ -71,14 +79,16 @@ export class SessionStore {
       last_seen_at: now.toISOString(),
       user_agent: (input.userAgent ?? '').slice(0, 300),
       ip: (input.ip ?? '').slice(0, 64),
+      device_id: (input.deviceId ?? '').slice(0, 120),
+      device_name: (input.deviceName ?? '').slice(0, 120),
     };
 
     this.handle
       .prepare(
         `INSERT INTO sessions (id, user_id, refresh_hash, created_at, updated_at, expires_at,
-           revoked_at, revoke_reason, last_seen_at, user_agent, ip)
+           revoked_at, revoke_reason, last_seen_at, user_agent, ip, device_id, device_name)
          VALUES (@id, @user_id, @refresh_hash, @created_at, @updated_at, @expires_at,
-           @revoked_at, @revoke_reason, @last_seen_at, @user_agent, @ip)`,
+           @revoked_at, @revoke_reason, @last_seen_at, @user_agent, @ip, @device_id, @device_name)`,
       )
       .run(session);
 
@@ -198,6 +208,36 @@ export class SessionStore {
           WHERE user_id = ? AND ip = ? AND user_agent = ? AND revoked_at IS NULL`,
       )
       .run(now.toISOString(), reason, now.toISOString(), userId, ip, userAgent);
+    return result.changes;
+  }
+
+  /*
+   * 功能
+   * 按设备标识顶掉同一台设备的旧会话：新登录把上一行标记为 replaced。
+   *
+   * 注意事项
+   * device_id 命中即可；device_id 为空的历史会话退回 IP + UA 匹配，
+   * 让升级后的第一次登录能顺手收掉旧版本留下的重复行。只在新会话签发前调用。
+   *
+   * 踩过的坑
+   * 以前只按 IP + UA：同一出口 IP 下同版本 WebView 会互相顶掉，而同一台手机
+   * 换网络后又堆出新行。2026-11-28 用户看到「同一设备出现多个设备」就是这个。
+   */
+  revokeSameDeviceIdentity(
+    userId: string,
+    deviceId: string,
+    ip: string,
+    userAgent: string,
+    reason = 'replaced',
+    now = new Date(),
+  ): number {
+    const result = this.handle
+      .prepare(
+        `UPDATE sessions SET revoked_at = ?, revoke_reason = ?, updated_at = ?
+          WHERE user_id = ? AND revoked_at IS NULL
+            AND (device_id = ? OR (device_id = '' AND ip = ? AND user_agent = ?))`,
+      )
+      .run(now.toISOString(), reason, now.toISOString(), userId, deviceId, ip, userAgent);
     return result.changes;
   }
 
