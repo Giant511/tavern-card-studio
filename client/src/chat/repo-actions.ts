@@ -39,6 +39,7 @@ import {
   register as apiRegister,
 } from '../auth/auth-client';
 import { convertToPng } from '../export/face-convert';
+import { deviceIdentity } from '../auth/device';
 import { pickFetch, setInsecureOrigins } from './native-fetch';
 import { loadThumbnail } from './thumbnail';
 import { renderRepoPage as renderRepoPageView, type RepoLinkState, type RepoRow, type RepoStatus } from './repo-page';
@@ -59,7 +60,17 @@ import {
   rollbackCard as repoRollbackCard,
   uploadCard as repoUploadCard,
 } from '../sync/server-sync';
-import { listRepos as repoListRepos } from '../sync/repo-client';
+import {
+  changeAccountPassword,
+  changeAccountUsername,
+  fetchAccountIdentity,
+  fetchAccountSessions,
+  listRepos as repoListRepos,
+  RepoClientError,
+  revokeAccountSession,
+  revokeOtherSessions,
+  type AccountSession,
+} from '../sync/repo-client';
 import type { CardSummary } from '../sync/server-sync';
 
 import type { CardWriteResult } from './shell-contract';
@@ -418,8 +429,13 @@ export async function repoLoginWith(host: RepoHost,
    * `Failed to fetch`），而聊天走的是 invoke 到 Rust，从没经过它。
    * 所以这里换成走 Android 原生 HTTP 通道。
    */
+  const device = deviceIdentity();
   const bundle = await host.withCertTrust(origin, () =>
-    apiLogin(origin, { username, password }, { fetchImpl: pickFetch() }),
+    apiLogin(
+      origin,
+      { username, password, deviceId: device.id, deviceName: device.name },
+      { fetchImpl: pickFetch() },
+    ),
   );
 
   host.state.auth = {
@@ -456,10 +472,17 @@ export async function repoRegisterWith(host: RepoHost,
   const invite =
     host.state.config.kind === 'cloud' && inviteCode !== '' ? inviteCode : undefined;
 
+  const device = deviceIdentity();
   const outcome = await host.withCertTrust(origin, () =>
     apiRegister(
       origin,
-      { username, password, inviteCode: invite },
+      {
+        username,
+        password,
+        inviteCode: invite,
+        deviceId: device.id,
+        deviceName: device.name,
+      },
       { fetchImpl: pickFetch() },
     ),
   );
@@ -485,6 +508,140 @@ export async function repoRegisterWith(host: RepoHost,
   await writeRepoAuth(repoOrigin(host) ?? '', host.state.auth);
   host.options.onNotify?.(`已注册并登录：${host.state.auth.username}`, 'ok');
   host.renderPage();
+}
+
+/**
+ * 功能：账户自助的结果。页面据此把错误挂到具体字段上，而不是只在顶部弹一句。
+ *
+ * 注意事项：403 一律归到当前密码，不把服务端原文直接铺在表单底部 ——
+ * 「当前密码不正确」是用户唯一能改的那件事。
+ *
+ * 踩过的坑：无（首次实现）。
+ */
+export type AccountChangeOutcome =
+  | { ok: true }
+  | { ok: false; message: string; field?: 'currentPassword' | 'newUsername' | 'newPassword' };
+
+function accountConfig(config: { serverUrl: string; token: string }): {
+  serverUrl: string;
+  accessToken: string;
+} {
+  return { serverUrl: config.serverUrl, accessToken: config.token };
+}
+
+function accountFailure(error: unknown): AccountChangeOutcome {
+  if (error instanceof RepoClientError && error.status === 403) {
+    return { ok: false, message: '当前密码不正确', field: 'currentPassword' };
+  }
+  return { ok: false, message: error instanceof Error ? error.message : String(error) };
+}
+
+/** 当前账户的 uid / username。失败交给页面显示，不在这里吞。 */
+export async function loadAccountIdentity(host: RepoHost): Promise<{ uid: string; username: string }> {
+  return await runRepoRequest(host, (config) =>
+    fetchAccountIdentity(accountConfig(config), { fetchImpl: pickFetch() }),
+  );
+}
+
+/** 当前账户仍然有效的登录会话（当前设备由服务端标记）。 */
+export async function loadAccountSessions(host: RepoHost): Promise<AccountSession[]> {
+  return await runRepoRequest(host, (config) =>
+    fetchAccountSessions(accountConfig(config), { fetchImpl: pickFetch() }),
+  );
+}
+
+/**
+ * 改用户名。成功后要把新的用户名写回本地登录态，否则顶栏与下一页仍是旧名。
+ */
+export async function renameAccountSelf(
+  host: RepoHost,
+  input: { currentPassword: string; newUsername: string },
+): Promise<AccountChangeOutcome> {
+  try {
+    const result = await runRepoRequest(host, (config) =>
+      changeAccountUsername(accountConfig(config), input, { fetchImpl: pickFetch() }),
+    );
+    host.state.auth.username = result.username;
+    await writeRepoAuth(repoOrigin(host) ?? '', host.state.auth);
+    host.options.onNotify?.('用户名已修改', 'ok');
+    host.renderPage();
+    return { ok: true };
+  } catch (error) {
+    return accountFailure(error);
+  }
+}
+
+/**
+ * 改密码。服务端会吊销该账户的全部会话（含本机），所以成功后必须清掉本地令牌，
+ * 让页面回到登录表单；否则用户会拿着一个已失效的 access token 继续点。
+ */
+export async function changeAccountPasswordSelf(
+  host: RepoHost,
+  input: { currentPassword: string; newPassword: string },
+): Promise<AccountChangeOutcome> {
+  try {
+    const result = await runRepoRequest(host, (config) =>
+      changeAccountPassword(accountConfig(config), input, { fetchImpl: pickFetch() }),
+    );
+    await clearRepoAuth();
+    host.state.auth = {
+      accessToken: '',
+      refreshToken: '',
+      accessExpiresAt: 0,
+      userId: '',
+      username: '',
+    };
+    host.options.onNotify?.(
+      result.revoked > 0
+        ? `密码已修改，${String(result.revoked)} 个登录已退出，请用新密码重新登录`
+        : '密码已修改，请用新密码重新登录',
+      'ok',
+    );
+    host.renderPage();
+    return { ok: true };
+  } catch (error) {
+    return accountFailure(error);
+  }
+}
+
+/** 退出其它设备，当前这台保留。 */
+export async function revokeOtherAccountSessions(host: RepoHost): Promise<{ revoked: number }> {
+  const result = await runRepoRequest(host, (config) =>
+    revokeOtherSessions(accountConfig(config), { fetchImpl: pickFetch() }),
+  );
+  host.options.onNotify?.(
+    result.revoked > 0 ? `已退出 ${String(result.revoked)} 台设备` : '没有其它设备在线',
+    'ok',
+  );
+  return result;
+}
+
+/**
+ * 退出一台指定设备。踢到当前这台时（`self`）本地令牌立刻作废，
+ * 否则下一个请求才 401，用户会以为按钮没生效。
+ */
+export async function revokeAccountSessionSelf(
+  host: RepoHost,
+  sessionId: string,
+): Promise<{ revoked: boolean; self: boolean }> {
+  const result = await runRepoRequest(host, (config) =>
+    revokeAccountSession(accountConfig(config), sessionId, { fetchImpl: pickFetch() }),
+  );
+  if (result.self) {
+    await clearRepoAuth();
+    host.state.auth = {
+      accessToken: '',
+      refreshToken: '',
+      accessExpiresAt: 0,
+      userId: '',
+      username: '',
+    };
+    host.options.onNotify?.('这台设备已退出登录', 'ok');
+    host.renderPage();
+  } else {
+    host.options.onNotify?.('已退出该设备', 'ok');
+  }
+  return result;
 }
 
 export function renderRepoPage(host: RepoHost): void {
@@ -544,6 +701,13 @@ export function renderRepoPage(host: RepoHost): void {
       host.options.onNotify?.('已登出', 'ok');
       host.renderPage();
     },
+
+    onLoadAccount: () => loadAccountIdentity(host),
+    onChangeUsername: (input) => renameAccountSelf(host, input),
+    onChangePassword: (input) => changeAccountPasswordSelf(host, input),
+    onLoadSessions: () => loadAccountSessions(host),
+    onRevokeSession: (sessionId) => revokeAccountSessionSelf(host, sessionId),
+    onRevokeOthers: () => revokeOtherAccountSessions(host),
 
     onProbeLink: () => probeRepoLink(host),
 

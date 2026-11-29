@@ -214,7 +214,7 @@ function buildTabbar(doc: Document): HTMLElement {
   const tabs = [
     { id: 'chat', label: '聊天', icon: '💬' },
     { id: 'cards', label: '卡片', icon: '🗂' },
-    { id: 'repo', label: '仓库', icon: '☁️' },
+    { id: 'repo', label: '账户', icon: '👤' },
     { id: 'me', label: '我的', icon: '⚙️' },
   ];
   for (const tab of tabs) {

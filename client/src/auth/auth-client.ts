@@ -328,7 +328,14 @@ export async function resetPasswordWithTicket(
 
 export async function login(
   serverUrl: string,
-  input: { username: string; password: string },
+  input: {
+    username: string;
+    password: string;
+    /** 安装级设备标识；服务端据此顶掉同设备的旧会话 */
+    deviceId?: string;
+    /** 登录设备列表里显示的名字 */
+    deviceName?: string;
+  },
   options: AuthRequestOptions = {},
 ): Promise<TokenBundle> {
   return tokenRequest(serverUrl, '/api/auth/login', { ...input }, options);
@@ -358,6 +365,9 @@ export async function register(
      * 要不要带 —— 少一处两端可能判断不一致的地方。
      */
     inviteCode?: string;
+    /** 注册后自动登录时一并记下设备标识（与登录同一套） */
+    deviceId?: string;
+    deviceName?: string;
   },
   options: AuthRequestOptions = {},
 ): Promise<RegisterOutcome> {

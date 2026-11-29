@@ -191,13 +191,18 @@ export class AuthService {
     return secret;
   }
 
-  private issue(user: UserRow, meta: { ip: string; userAgent: string }): IssuedTokens {
+  private issue(
+    user: UserRow,
+    meta: { ip: string; userAgent: string; deviceId?: string; deviceName?: string },
+  ): IssuedTokens {
     const now = this.now();
     const { session, refreshToken } = this.sessions.create({
       userId: user.id,
       refreshTokenTtlSeconds: REFRESH_TOKEN_TTL_SECONDS,
       userAgent: meta.userAgent,
       ip: meta.ip,
+      deviceId: meta.deviceId,
+      deviceName: meta.deviceName,
       now,
     });
 
@@ -235,6 +240,10 @@ export class AuthService {
      *   登录设备每刷新一次多一行（2026-11-27 用户报的 P2）。
      */
     reuseDevice?: boolean;
+    /** 安装级设备标识；传了它就用设备维度去重，不再依赖 IP + UA */
+    deviceId?: string;
+    /** 给人看的设备名（如「Android · Pixel 7」） */
+    deviceName?: string;
   }): Promise<{ user: UserRow; tokens: IssuedTokens }> {
     const keys = { ip: input.ip, account: normalizeUsername(input.username ?? '') };
     const lock: LockState = this.limiter.check(keys, this.now());
@@ -297,10 +306,35 @@ export class AuthService {
       }
     }
 
-    if (input.reuseDevice === true) {
+    /*
+     * 功能：同一台设备重新登录时先顶掉旧会话，再签发新的。
+     *
+     * 注意事项：优先用客户端传的 deviceId（安装级、跨网络稳定）；没传才退回
+     *   IP + UA（管理面板与老客户端）。只在登录签发前做，refresh 里做会踢掉
+     *   同设备的其它标签页。
+     *
+     * 踩过的坑：只按 IP + UA 去重时，同出口 IP 的同版本 WebView 会互相顶掉，
+     *   而同一台手机换网络又会堆出新行（用户 2026-11-28 报的重复设备）。
+     */
+    const deviceId = (input.deviceId ?? '').trim();
+    if (deviceId !== '') {
+      this.sessions.revokeSameDeviceIdentity(
+        user.id,
+        deviceId,
+        input.ip,
+        input.userAgent,
+        'replaced',
+        this.now(),
+      );
+    } else if (input.reuseDevice === true) {
       this.sessions.revokeSameDevice(user.id, input.ip, input.userAgent, 'replaced', this.now());
     }
-    const tokens = this.issue(user, { ip: input.ip, userAgent: input.userAgent });
+    const tokens = this.issue(user, {
+      ip: input.ip,
+      userAgent: input.userAgent,
+      deviceId,
+      deviceName: input.deviceName,
+    });
     return { user, tokens };
   }
 
@@ -311,6 +345,9 @@ export class AuthService {
     password: string;
     ip: string;
     userAgent: string;
+    /** 注册后自动登录时一并记下设备标识，首次「登录设备」就能显示设备名 */
+    deviceId?: string;
+    deviceName?: string;
     /** 调用者是否是已认证的管理员（admin-only 模式用） */
     callerIsAdmin: boolean;
     /**
@@ -455,7 +492,12 @@ export class AuthService {
           },
         };
       }
-      const tokens = this.issue(user, { ip: input.ip, userAgent: input.userAgent });
+      const tokens = this.issue(user, {
+        ip: input.ip,
+        userAgent: input.userAgent,
+        deviceId: (input.deviceId ?? '').trim(),
+        deviceName: input.deviceName,
+      });
       return { user, tokens };
     } catch (error) {
       // 并发注册同名用户时唯一索引会抛 —— 同样不能暴露"这个名字存在"，

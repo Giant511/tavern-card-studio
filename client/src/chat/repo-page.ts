@@ -41,6 +41,8 @@ import { el, type DocLike, type ElLike } from './chat-view.ts';
 import { makeSelectTrigger } from './select-popover.ts';
 import { makeAvatar } from './avatar.ts';
 import { describeBridgeError } from '@tcs/shared';
+import { describeSession, sortSessions } from '../sync/session-view.ts';
+import type { AccountSession } from '../sync/repo-client.ts';
 import {
   CLOUD_INVITE_HINT,
   PLAIN_HTTP_RISK_BODY,
@@ -121,6 +123,11 @@ export interface RepoVersionRow {
   message: string;
 }
 
+/** 账户表单的提交结果；失败时把原因挂到具体字段上 */
+export type AccountFormOutcome =
+  | { ok: true }
+  | { ok: false; message: string; field?: 'currentPassword' | 'newUsername' | 'newPassword' };
+
 export interface RepoPageCallbacks {
   /**
    * 服务端配置变了（切换类型 / 改地址并确认风险）。
@@ -138,6 +145,24 @@ export interface RepoPageCallbacks {
     inviteCode: string,
   ) => Promise<void>;
   onLogout: () => Promise<void>;
+
+  /* ── 账户自助与登录设备（2026-11-28，安卓端账户页）── */
+  /**
+   * 当前账户的 uid / username。
+   *
+   * 页面不缓存它：每次进入都重读，改名后切回来才不会显示旧 UID。
+   */
+  onLoadAccount: () => Promise<{ uid: string; username: string }>;
+  /** 改用户名；返回字段级错误供弹窗就地显示 */
+  onChangeUsername: (input: { currentPassword: string; newUsername: string }) => Promise<AccountFormOutcome>;
+  /** 改密码；成功后外壳会清本地登录态并重绘成登录表单 */
+  onChangePassword: (input: { currentPassword: string; newPassword: string }) => Promise<AccountFormOutcome>;
+  /** 仍然有效的登录会话（当前设备由服务端标记） */
+  onLoadSessions: () => Promise<AccountSession[]>;
+  /** 退出某一台设备；`self` 为真时调用方已经被登出 */
+  onRevokeSession: (sessionId: string) => Promise<{ revoked: boolean; self: boolean }>;
+  /** 退出其它设备，当前会话保留 */
+  onRevokeOthers: () => Promise<{ revoked: number }>;
   /**
    * 探测一次与服务端的连通性（2026-11-06，常驻指示灯用）。
    *
@@ -373,10 +398,17 @@ export function renderRepoPage(
 ): ElLike {
   const root = el(doc, 'div', 'nb-page nb-repo');
   root.setAttribute('data-role', 'repo-page');
+  /*
+   * 原生拖拽一律关掉：账户页没有「拖动」这个操作，长按设备行再横向移动
+   * 会被 WebView 当成拖文本/拖链接，看起来像整行在左右滑（2026-11-28 用户报的）。
+   */
+  root.addEventListener('dragstart', (event) => {
+    (event as Event).preventDefault();
+  });
 
   const topbar = el(doc, 'div', 'nb-topbar');
   const title = el(doc, 'h1', 'nb-topbar-title');
-  title.textContent = '仓库';
+  title.textContent = '账户';
   topbar.append(title);
 
   /*
@@ -587,6 +619,170 @@ export function renderRepoPage(
     }
   };
 
+  /**
+   * 一个带字段错误的确认框，给改名 / 改密码与退出设备共用。
+   *
+   * ## 为什么不用 `window.prompt`
+   *
+   * 真机上 `prompt` 在 WebView 里能被系统弹窗接管，样式与页面割裂；
+   * 而且它一次只能问一件事，「当前密码 + 新密码 + 确认」要连问三次，
+   * 用户在第二次输错时看不到前一次的内容，也没法就地改。
+   *
+   * ## 为什么结果交给调用方判定
+   *
+   * 页面只负责收集与展示，字段含义（哪个 403 算当前密码错）属于账户协议，
+   * 放在 `repo-actions` 里判断，页面拿 `field` 直接标红。
+   */
+  const askAccountForm = (spec: {
+    title: string;
+    description?: string;
+    fields: Array<{ key: string; label: string; type?: 'text' | 'password'; value?: string }>;
+    submitLabel: string;
+    onSubmit: (values: Record<string, string>) => Promise<AccountFormOutcome>;
+  }): void => {
+    const overlay = el(doc, 'div', 'nb-exit-overlay');
+    overlay.setAttribute('data-role', 'account-form-dialog');
+
+    const card = el(doc, 'div', 'nb-exit-card');
+    const heading = el(doc, 'p', 'nb-exit-title');
+    heading.textContent = spec.title;
+    card.append(heading);
+
+    if (spec.description !== undefined && spec.description !== '') {
+      const desc = el(doc, 'p', 'nb-exit-subtitle');
+      desc.textContent = spec.description;
+      card.append(desc);
+    }
+
+    const values: Record<string, string> = {};
+    const inputs = new Map<string, ElLike>();
+    const fieldErrors = new Map<string, ElLike>();
+
+    for (const field of spec.fields) {
+      const row = fieldRow(doc, field.label);
+      const input = textInput(doc, `account-form-${field.key}`, field.label, field.type ?? 'text');
+      setValue(input, field.value ?? '');
+      input.addEventListener('input', () => {
+        values[field.key] = valueOf(input);
+      });
+      values[field.key] = field.value ?? '';
+      inputs.set(field.key, input);
+      row.body.append(input);
+
+      const fieldError = el(doc, 'p', 'nb-note');
+      fieldError.setAttribute('data-kind', 'warn');
+      fieldError.setAttribute('data-role', `account-form-error-${field.key}`);
+      fieldError.hidden = true;
+      row.body.append(fieldError);
+      fieldErrors.set(field.key, fieldError);
+
+      card.append(row.row);
+    }
+
+    const formError = el(doc, 'p', 'nb-note');
+    formError.setAttribute('data-kind', 'warn');
+    formError.setAttribute('data-role', 'account-form-error');
+    formError.hidden = true;
+    card.append(formError);
+
+    const actions = el(doc, 'div', 'nb-exit-actions');
+    const cancel = el(doc, 'button', 'nb-exit-stay');
+    cancel.setAttribute('type', 'button');
+    cancel.setAttribute('data-role', 'account-form-cancel');
+    cancel.textContent = '取消';
+
+    const submit = el(doc, 'button', 'nb-exit-leave');
+    submit.setAttribute('type', 'button');
+    submit.setAttribute('data-role', 'account-form-submit');
+    submit.textContent = spec.submitLabel;
+
+    let busy = false;
+    const close = (): void => {
+      if (busy) return;
+      overlay.remove();
+    };
+
+    submit.addEventListener('click', () => {
+      if (busy) return;
+      busy = true;
+      submit.setAttribute('disabled', 'true');
+      submit.textContent = '保存中…';
+      formError.hidden = true;
+
+      void (async () => {
+        try {
+          const outcome = await spec.onSubmit(values);
+          if (outcome.ok) {
+            overlay.remove();
+            return;
+          }
+          const fieldError = outcome.field === undefined ? undefined : fieldErrors.get(outcome.field);
+          if (fieldError !== undefined) {
+            fieldError.textContent = outcome.message;
+            fieldError.hidden = false;
+          } else {
+            formError.textContent = outcome.message;
+            formError.hidden = false;
+          }
+        } catch (error) {
+          formError.textContent = describe(error);
+          formError.hidden = false;
+        } finally {
+          busy = false;
+          submit.removeAttribute('disabled');
+          submit.textContent = spec.submitLabel;
+        }
+      })();
+    });
+
+    cancel.addEventListener('click', close);
+    overlay.addEventListener('click', (event) => {
+      if ((event as { target?: unknown }).target === overlay) close();
+    });
+
+    actions.append(cancel, submit);
+    card.append(actions);
+    overlay.append(card);
+    root.append(overlay);
+  };
+
+  /** 危险动作的二次确认（退出设备 / 退出其它设备） */
+  const askConfirm = (title: string, body: string, okLabel: string): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      const overlay = el(doc, 'div', 'nb-exit-overlay');
+      overlay.setAttribute('data-role', 'account-confirm-dialog');
+
+      const card = el(doc, 'div', 'nb-exit-card');
+      const heading = el(doc, 'p', 'nb-exit-title');
+      heading.textContent = title;
+      const desc = el(doc, 'p', 'nb-exit-subtitle');
+      desc.textContent = body;
+
+      const actions = el(doc, 'div', 'nb-exit-actions');
+      const cancel = el(doc, 'button', 'nb-exit-stay');
+      cancel.setAttribute('type', 'button');
+      cancel.textContent = '取消';
+      const ok = el(doc, 'button', 'nb-exit-leave');
+      ok.setAttribute('type', 'button');
+      ok.setAttribute('data-role', 'account-confirm-ok');
+      ok.textContent = okLabel;
+
+      const finish = (value: boolean): void => {
+        overlay.remove();
+        resolve(value);
+      };
+      cancel.addEventListener('click', () => finish(false));
+      ok.addEventListener('click', () => finish(true));
+      overlay.addEventListener('click', (event) => {
+        if ((event as { target?: unknown }).target === overlay) finish(false);
+      });
+
+      actions.append(cancel, ok);
+      card.append(heading, desc, actions);
+      overlay.append(card);
+      root.append(overlay);
+    });
+
   /* ═══ 页面绘制 ═══ */
   const paint = (): void => {
     list.replaceChildren();
@@ -594,7 +790,7 @@ export function renderRepoPage(
     cardsLoaded = false;
 
     /* ── ① 服务端 ── */
-    list.append(groupTitle(doc, '服务端'));
+    list.append(groupTitle(doc, '服务商'));
 
     const kindField = fieldRow(doc, '仓库类型');
     const kindSelect = makeSelectTrigger(doc, {
@@ -729,20 +925,266 @@ export function renderRepoPage(
        *
        * 文案判据（用户两次明令）：读了知道**能做什么**。
        */
-      const who = el(doc, 'p', 'nb-note');
-      who.setAttribute('data-role', 'repo-who');
-      if (status.repoTokenMode) {
-        who.textContent = '正在用仓库令牌（受限权限）';
-      } else if (status.expired) {
-        who.setAttribute('data-kind', 'warn');
-        who.setAttribute('data-role', 'repo-who-expired');
-        who.textContent = `登录已失效（${status.username}），点下面的「登出」再重新登录一次就好。`;
-      } else {
-        who.textContent = `已登录：${status.username}`;
+      /*
+       * 功能：账户身份只给两种人看 —— 已登录的普通账户；令牌/过期态只留一句说明。
+       *
+       * 注意事项：令牌没有账户身份，过期态连 /api/auth/me 都拿不到；这两种情况
+       * 不该渲染账户卡（点了只会 401/403）。已登录时身份写进卡片行，
+       * 不再用「已登录：xxx」这种散装文案。
+       */
+      if (status.repoTokenMode || status.expired) {
+        const who = el(doc, 'p', 'nb-note');
+        who.setAttribute('data-role', 'repo-who');
+        if (status.repoTokenMode) {
+          who.textContent = '正在用仓库令牌（受限权限）';
+        } else {
+          who.setAttribute('data-kind', 'warn');
+          who.setAttribute('data-role', 'repo-who-expired');
+          who.textContent = `登录已失效（${status.username ?? ''}），点下面的「登出」再重新登录一次就好。`;
+        }
+        list.append(who);
       }
-      list.append(who);
 
-      const out = el(doc, 'button', 'nb-btn');
+      /*
+       * 账户自助与登录设备（2026-11-28，安卓端把仓库页改成账户页）。
+       *
+       * 仓库令牌模式下这两块都不可用：令牌没有账户身份，管理会话会 403。
+       * 与其让用户点出一个报错，不如明确说清楚要先退出令牌模式。
+       *
+       * 过期时也不显示：令牌已失效，改名、看设备都只会拿 401，先把重新登录这条路走完。
+       */
+      if (!status.repoTokenMode && !status.expired) {
+        const accountCard = el(doc, 'div', 'nb-account-card');
+        accountCard.setAttribute('data-role', 'repo-account-card');
+
+        const nameRow = el(doc, 'div', 'nb-account-row');
+        const nameLabel = el(doc, 'span', 'nb-account-label');
+        nameLabel.textContent = '已登录';
+        const nameValue = el(doc, 'span', 'nb-account-value');
+        nameValue.setAttribute('data-role', 'repo-account-name');
+        nameValue.textContent = status.username ?? '';
+        nameRow.append(nameLabel, nameValue);
+
+        const uidRow = el(doc, 'div', 'nb-account-row');
+        const uidLabel = el(doc, 'span', 'nb-account-label');
+        uidLabel.textContent = 'UID';
+        const uidLine = el(doc, 'span', 'nb-account-value nb-account-mono');
+        uidLine.setAttribute('data-role', 'repo-account-uid');
+        uidLine.textContent = '读取中…';
+        uidRow.append(uidLabel, uidLine);
+        accountCard.append(nameRow, uidRow);
+        list.append(accountCard);
+
+        const accountActions = el(doc, 'div', 'nb-tag-row nb-account-actions');
+
+        const rename = el(doc, 'button', 'nb-btn');
+        rename.setAttribute('type', 'button');
+        rename.setAttribute('data-role', 'repo-account-rename');
+        rename.textContent = '修改用户名';
+        rename.addEventListener('click', () => {
+          askAccountForm({
+            title: '修改用户名',
+            description: '改完后所有设备都会显示新名字；当前密码只用来确认是你本人。',
+            fields: [
+              { key: 'newUsername', label: '新用户名', value: status.username ?? '' },
+              { key: 'currentPassword', label: '当前密码', type: 'password' },
+            ],
+            submitLabel: '修改',
+            onSubmit: async (values) => {
+              const next = (values['newUsername'] ?? '').trim();
+              if (next === '') {
+                return { ok: false, message: '用户名不能为空', field: 'newUsername' };
+              }
+              if (next === status.username) {
+                return { ok: false, message: '新用户名与当前相同', field: 'newUsername' };
+              }
+              return await callbacks.onChangeUsername({
+                newUsername: next,
+                currentPassword: values['currentPassword'] ?? '',
+              });
+            },
+          });
+        });
+
+        const changePassword = el(doc, 'button', 'nb-btn');
+        changePassword.setAttribute('type', 'button');
+        changePassword.setAttribute('data-role', 'repo-account-change-password');
+        changePassword.textContent = '修改密码';
+        changePassword.addEventListener('click', () => {
+          askAccountForm({
+            title: '修改密码',
+            description: '改完后所有设备都要用新密码重新登录。',
+            fields: [
+              { key: 'currentPassword', label: '当前密码', type: 'password' },
+              { key: 'newPassword', label: '新密码', type: 'password' },
+              { key: 'confirmPassword', label: '再输一次新密码', type: 'password' },
+            ],
+            submitLabel: '修改',
+            onSubmit: async (values) => {
+              const current = values['currentPassword'] ?? '';
+              const next = values['newPassword'] ?? '';
+              if (next.length < 8) {
+                return { ok: false, message: '新密码至少 8 个字符', field: 'newPassword' };
+              }
+              if (next !== (values['confirmPassword'] ?? '')) {
+                return { ok: false, message: '两次输入的新密码不一致', field: 'newPassword' };
+              }
+              return await callbacks.onChangePassword({ currentPassword: current, newPassword: next });
+            },
+          });
+        });
+
+        accountActions.append(rename, changePassword);
+        list.append(accountActions);
+
+        const devicesHead = el(doc, 'div', 'nb-group-title-row');
+        devicesHead.append(groupTitle(doc, '登录设备'));
+
+        const refreshDevices = el(doc, 'button', 'nb-icon-btn');
+        refreshDevices.setAttribute('type', 'button');
+        refreshDevices.setAttribute('data-role', 'account-sessions-refresh');
+        refreshDevices.setAttribute('aria-label', '刷新登录设备');
+        refreshDevices.setAttribute('title', '刷新登录设备');
+        refreshDevices.textContent = '↻';
+        devicesHead.append(refreshDevices);
+        list.append(devicesHead);
+
+        const devicesCard = el(doc, 'div', 'nb-account-card nb-account-devices');
+        const sessionsHost = el(doc, 'div', 'nb-list nb-account-device-list');
+        sessionsHost.setAttribute('data-role', 'account-sessions');
+        devicesCard.append(sessionsHost);
+
+        const devicesActions = el(doc, 'div', 'nb-tag-row');
+        const revokeOthers = el(doc, 'button', 'nb-btn');
+        revokeOthers.setAttribute('type', 'button');
+        revokeOthers.setAttribute('data-role', 'account-sessions-revoke-others');
+        revokeOthers.textContent = '退出其他设备';
+        devicesActions.append(revokeOthers);
+        devicesCard.append(devicesActions);
+
+        const devicesNote = el(doc, 'p', 'nb-note');
+        devicesNote.textContent = '只列出仍然有效的登录。退出后，对方下一次请求就要重新登录。';
+        devicesCard.append(devicesNote);
+        list.append(devicesCard);
+
+        const paintSessions = (items: AccountSession[]): void => {
+          sessionsHost.replaceChildren();
+          const sorted = sortSessions(items);
+          if (sorted.length === 0) {
+            const emptyRow = el(doc, 'p', 'nb-note');
+            emptyRow.setAttribute('data-role', 'account-sessions-empty');
+            emptyRow.textContent = '没有读取到登录记录，点右上角 ↻ 再试一次。';
+            sessionsHost.append(emptyRow);
+            return;
+          }
+
+          for (const item of sorted) {
+            const row = el(doc, 'div', 'nb-listitem');
+            row.setAttribute('data-role', 'account-session-row');
+            row.setAttribute('data-session-id', item.id);
+
+            const main = el(doc, 'span', 'nb-listitem-main');
+            const desc = describeSession(item);
+            const name = el(doc, 'span', 'nb-listitem-title');
+            name.textContent = desc.title;
+            const meta = el(doc, 'span', 'nb-listitem-sub');
+            meta.textContent = desc.meta;
+            main.append(name, meta);
+            row.append(main);
+
+            if (item.current) {
+              const badge = el(doc, 'span', 'nb-tag');
+              badge.setAttribute('data-role', 'account-session-current');
+              badge.textContent = '当前设备';
+              row.append(badge);
+            } else {
+              const revoke = el(doc, 'button', 'nb-tag');
+              revoke.setAttribute('type', 'button');
+              revoke.setAttribute('data-role', 'account-session-revoke');
+              revoke.textContent = '退出';
+              revoke.addEventListener('click', () => {
+                void (async () => {
+                  const confirmed = await askConfirm(
+                    '退出这台设备？',
+                    `${desc.title}（${desc.meta}）将立刻失效，需要重新登录。`,
+                    '退出',
+                  );
+                  if (!confirmed) return;
+                  try {
+                    await callbacks.onRevokeSession(item.id);
+                    await reloadSessions(true);
+                  } catch (error) {
+                    callbacks.onNotify(describe(error), 'danger');
+                  }
+                })();
+              });
+              row.append(revoke);
+            }
+            sessionsHost.append(row);
+          }
+        };
+
+        let sessionsBusy = false;
+        const reloadSessions = async (quiet: boolean): Promise<void> => {
+          if (sessionsBusy) return;
+          sessionsBusy = true;
+          refreshDevices.setAttribute('disabled', 'true');
+          if (!quiet) {
+            sessionsHost.replaceChildren();
+            const wait = el(doc, 'p', 'nb-note');
+            wait.textContent = '正在读取登录设备…';
+            sessionsHost.append(wait);
+          }
+          try {
+            paintSessions(await callbacks.onLoadSessions());
+          } catch (error) {
+            sessionsHost.replaceChildren();
+            const fail = el(doc, 'p', 'nb-note');
+            fail.setAttribute('data-kind', 'warn');
+            fail.setAttribute('data-role', 'account-sessions-error');
+            fail.textContent = describe(error);
+            sessionsHost.append(fail);
+          } finally {
+            sessionsBusy = false;
+            refreshDevices.removeAttribute('disabled');
+          }
+        };
+
+        refreshDevices.addEventListener('click', () => {
+          void reloadSessions(true);
+        });
+
+        revokeOthers.addEventListener('click', () => {
+          void (async () => {
+            const confirmed = await askConfirm(
+              '退出其他设备？',
+              '除当前这台外，其余登录都会失效。当前设备保持登录。',
+              '全部退出',
+            );
+            if (!confirmed) return;
+            try {
+              await callbacks.onRevokeOthers();
+              await reloadSessions(true);
+            } catch (error) {
+              callbacks.onNotify(describe(error), 'danger');
+            }
+          })();
+        });
+
+        void (async () => {
+          try {
+            const identity = await callbacks.onLoadAccount();
+            uidLine.textContent = identity.uid;
+          } catch (error) {
+            uidLine.setAttribute('data-kind', 'warn');
+            uidLine.textContent = `UID 读取失败：${describe(error)}`;
+          }
+        })();
+
+        void reloadSessions(false);
+      }
+
+      const out = el(doc, 'button', 'nb-btn nb-btn--danger nb-account-logout');
       out.setAttribute('type', 'button');
       out.setAttribute('data-role', 'repo-logout');
       /* 失效时这颗按钮是唯一出路，文案要跟着改（"登出"看起来像可有可无） */
@@ -941,7 +1383,9 @@ export function renderRepoPage(
 
       const host = el(doc, 'div', 'nb-list');
       host.setAttribute('data-role', 'repo-repo-list');
-      list.append(host);
+      const repoCard = el(doc, 'div', 'nb-account-card nb-account-repos');
+      repoCard.append(host);
+      list.append(repoCard);
       reposHost = host;
 
       /*
@@ -1071,7 +1515,8 @@ export function renderRepoPage(
       const upload = el(doc, 'button', 'nb-btn');
       upload.setAttribute('type', 'button');
       upload.setAttribute('data-role', 'repo-upload');
-      upload.textContent = '上传卡片';      upload.addEventListener('click', () => {
+      upload.textContent = '上传卡片';
+      upload.addEventListener('click', () => {
         void (async () => {
           let locals: Array<{ avatar: string; name: string }>;
           try {

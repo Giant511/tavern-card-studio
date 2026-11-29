@@ -108,6 +108,24 @@ function userAgent(ctx: RouteContext): string {
   return typeof value === 'string' ? value : '';
 }
 
+/*
+ * 功能
+ * 取出客户端自报的设备标识与设备名，只接受字符串。
+ *
+ * 注意事项
+ * 这两个字段由客户端生成（安装级 UUID + UA 里解析出的机型），服务端不做
+ * 可信校验 —— 它的用途只是「同一台设备重新登录时顶掉旧行」，不是鉴权。
+ * 长度在 SessionStore.create 里截断，这里不再重复限制。
+ */
+function deviceFields(body: Record<string, unknown>): { deviceId?: string; deviceName?: string } {
+  const deviceId = str(body, 'deviceId').trim();
+  const deviceName = str(body, 'deviceName').trim();
+  return {
+    ...(deviceId === '' ? {} : { deviceId }),
+    ...(deviceName === '' ? {} : { deviceName }),
+  };
+}
+
 /** 令牌响应的统一形状。绝不包含 password_hash（toPublicUser 已剔除） */
 function tokensPayload(
   user: PublicUser,
@@ -164,6 +182,7 @@ export function registerAuthRoutes(router: Registrar, deps: AuthRouteDeps): void
     const body = bodyJson(ctx);
     const caller = deps.identify(ctx);
     try {
+      const device = deviceFields(body);
       const result = await auth.register({
         username: str(body, 'username'),
         password: str(body, 'password'),
@@ -173,6 +192,7 @@ export function registerAuthRoutes(router: Registrar, deps: AuthRouteDeps): void
         ...(typeof body['inviteCode'] === 'string' ? { inviteCode: body['inviteCode'] } : {}),
         ip: deps.clientIp(ctx),
         userAgent: userAgent(ctx),
+        ...device,
         callerIsAdmin: caller?.role === 'admin',
       });
       // admin-only 建号不返回令牌：拿到别人的会话是越权
@@ -216,12 +236,14 @@ export function registerAuthRoutes(router: Registrar, deps: AuthRouteDeps): void
   router.post('/api/auth/login', async (ctx) => {
     const body = bodyJson(ctx);
     try {
+      const device = deviceFields(body);
       const result = await auth.login({
         username: str(body, 'username'),
         password: str(body, 'password'),
         ip: deps.clientIp(ctx),
         userAgent: userAgent(ctx),
         reuseDevice: body['reuseDevice'] === true,
+        ...device,
       });
       sendJson(ctx.res, 200, tokensPayload(toPublicUser(result.user), result.tokens));
     } catch (error) {

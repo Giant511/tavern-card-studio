@@ -105,14 +105,14 @@ const flush = () => new Promise((r) => setImmediate(r));
  * 出现过（§102 的 `sent:false`）。所以改测试，不改实现。
  */
 const choosePreset = (page, presetId) => {
-  const row = findAll(
-    page.root,
-    (n) =>
-      n.getAttribute('data-role') === 'asr-preset-item' &&
-      n.getAttribute('data-preset-id') === presetId,
-  )[0];
-  assert.ok(row !== undefined, `找不到服务商行 ${presetId}`);
-  row.fire('click');
+  /*
+   * 2026-11-29：服务商改回下拉。驱动方式也跟着回到"改 value + change"，
+   * 但选项数量与模板表仍由 voice-preset-list.test.mjs 守。
+   */
+  const select = byRole(page.root, 'asr-preset-select')[0];
+  assert.ok(select !== undefined, '找不到服务商下拉');
+  select.value = presetId;
+  select.fire('change');
 };
 
 function makePage(overrides = {}) {
@@ -158,19 +158,20 @@ test('开关旁边要说清两种模式的差别（用户才能做决策）', ()
    ② 厂商模板自动填
    ════════════���══════════════════════════════════════════════ */
 
-test('★ 服务商列表里有全部厂商模板', () => {
+test('★ 服务商下拉里有全部厂商模板', () => {
   /*
-   * 2026-11-05：从 `<select>` 改成行列表（与「API 连接」同一套形态）。
-   * 断言的对象跟着换，但守的东西没变 —— **表里每个模板都要有一个入口**。
+   * 2026-11-29：又改回下拉（用户要求把并列的行合并）。断言的对象换成
+   * option，但守的东西没变 —— **表里每个模板都要有一个入口**。
    */
   const { page } = makePage();
-  const rows = byRole(page.root, 'asr-preset-item');
-  assert.equal(rows.length, ALL_ASR_PRESETS.length);
+  const select = byRole(page.root, 'asr-preset-select')[0];
+  assert.ok(select !== undefined, '服务商下拉必须在');
+  const options = findAll(select, (n) => n.tagName === 'OPTION');
+  assert.equal(options.length, ALL_ASR_PRESETS.length);
 
-  /* 每个模板 id 都要有对应的行（不只是数量对得上） */
-  const ids = rows.map((one) => one.getAttribute('data-preset-id'));
+  const ids = options.map((one) => one.value);
   for (const preset of ALL_ASR_PRESETS) {
-    assert.ok(ids.includes(preset.id), `模板 ${preset.id} 没有对应的行`);
+    assert.ok(ids.includes(preset.id), `模板 ${preset.id} 没有对应的 option`);
   }
 });
 

@@ -235,7 +235,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   revoke_reason TEXT,
   last_seen_at TEXT,
   user_agent TEXT NOT NULL DEFAULT '',
-  ip TEXT NOT NULL DEFAULT ''
+  ip TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT '',
+  device_name TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_refresh ON sessions(refresh_hash);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, created_at DESC);
@@ -439,6 +441,19 @@ export class Db {
      */
     ensureColumn(this.handle, 'events', 'owner_id', 'owner_id TEXT');
     this.handle.exec('CREATE INDEX IF NOT EXISTS idx_events_owner ON events(owner_id, id DESC)');
+
+    /*
+     * 功能：给登录会话补设备标识，让「同一台手机重新登录」能顶掉旧会话。
+     *
+     * 注意事项：老库的行是空串，登录时可回退到 IP + User-Agent 去重；
+     *   不要给空串编一个假 ID，否则所有历史会话会互相顶掉。
+     *
+     * 踩过的坑：只按 IP + UA 去重时，同一出口 IP 下同版本 WebView 会被当成
+     *   同一台设备，而同一台手机换网络/换 UA 又会堆出多行 —— 用户 2026-11-28
+     *   报的「同一个设备出现多个设备」。
+     */
+    ensureColumn(this.handle, 'sessions', 'device_id', "device_id TEXT NOT NULL DEFAULT ''");
+    ensureColumn(this.handle, 'sessions', 'device_name', "device_name TEXT NOT NULL DEFAULT ''");
 
     /*
      * v0.1.3（F2）：用户对外标识 `uid`。

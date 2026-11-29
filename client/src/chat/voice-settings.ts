@@ -252,6 +252,43 @@ export function renderVoiceSettingsPage(
 
   /** 当前选中的服务商（保存时用它） */
   let currentPresetId: string = initial.presetId;
+
+  /*
+   * 服务商从"八行并列、点一行展开"改回下拉（2026-11-29 用户要求）。
+   *
+   * 与「API 连接」同一批、同一形态：一行下拉 + 一块配置。原来的行列表
+   * 仍留在 DOM 里（hidden），模板草稿、字段唯一、展开逻辑都不动，
+   * 只是界面上由下拉承担选择。这样改完地址或 key，保存按钮就在下面，
+   * 不用再滑一屏。
+   */
+  const presetField = el(doc, 'label', 'nb-field');
+  const presetLabel = el(doc, 'span', 'nb-field-label');
+  presetLabel.textContent = '服务商';
+  const presetSelect = el(doc, 'select', 'nb-input nb-select') as unknown as HTMLSelectElement;
+  presetSelect.setAttribute('data-role', 'asr-preset-select');
+  for (const preset of ALL_ASR_PRESETS) {
+    const option = el(doc, 'option') as unknown as HTMLOptionElement;
+    option.value = preset.id;
+    option.textContent = preset.advanced ? `${preset.name}（高级）` : preset.name;
+    (presetSelect as unknown as { append: (...nodes: unknown[]) => void }).append(option);
+  }
+  presetSelect.value = currentPresetId;
+  const presetHint = el(doc, 'span', 'nb-field-hint');
+  const initialPreset = findAsrPreset(currentPresetId);
+  presetHint.textContent = initialPreset?.note ?? '选一个服务商，下面只显示它的配置。';
+  presetField.append(presetLabel, presetSelect as unknown as ElLike, presetHint);
+  body.append(presetField);
+
+  presetSelect.addEventListener?.('change', () => {
+    const next = presetSelect.value ?? '';
+    if (findAsrPreset(next) === null) return;
+    currentPresetId = next;
+    applyPreset(next);
+    const found = findAsrPreset(next);
+    if (found !== null) presetHint.textContent = found.note;
+    expandPreset(next);
+  });
+
   /** 当前展开的是谁（null = 全部收起） */
   let expandedPresetId: string | null = null;
 
@@ -665,6 +702,9 @@ export function renderVoiceSettingsPage(
     button.setAttribute('data-preset-id', preset.id);
     button.setAttribute('aria-pressed', String(preset.id === currentPresetId));
     button.setAttribute('aria-expanded', 'false');
+    /* 行列表只保留内部状态与旧测试路径，界面选择由下拉承担 */
+    button.hidden = true;
+    button.setAttribute('hidden', '');
 
     const main = el(doc, 'span', 'nb-listitem-main');
     const name = el(doc, 'span', 'nb-listitem-title');
@@ -682,7 +722,7 @@ export function renderVoiceSettingsPage(
     chevron.textContent = '›';
     button.append(main, chevron);
 
-    const panel = el(doc, 'div', 'nb-acc-panel');
+    const panel = el(doc, 'div', 'nb-config-card');
     panel.setAttribute('data-role', 'asr-preset-panel');
     panel.setAttribute('data-preset-id', preset.id);
     panel.hidden = true;

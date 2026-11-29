@@ -826,16 +826,16 @@ textarea,
   flex: 0 0 auto;
   align-items: center;
   gap: var(--nb-sp-1);
-  height: 24px;
+  height: 32px;
   margin: 0;
-  padding: 0 var(--nb-sp-2);
+  padding: 0 12px;
   border: 1px solid var(--nb-glass-border);
   border-radius: var(--nb-radius-pill);
   background: transparent;
   color: var(--nb-text-2);
   font-family: inherit;
-  font-size: var(--nb-fs-11);
-  font-weight: 500;
+  font-size: var(--nb-fs-12);
+  font-weight: 600;
   line-height: 1;
   /* 常驻元素不该抢焦点视觉，但要能点 */
   -webkit-tap-highlight-color: transparent;
@@ -865,6 +865,7 @@ textarea,
 /* 已连接：绿 */
 .nb-repo-link[data-state='online'] {
   border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.12);
   color: var(--nb-ok);
 }
 
@@ -3713,7 +3714,7 @@ textarea,
   padding-left: var(--nb-sp-2);
   border-left: 2px solid var(--nb-glass-border);
   color: var(--nb-text-3);
-  /* `--nb-fs-13` 不存在（令牌只有 11/12/14/16…）⇒ 退回 12 */
+  /* `--nb-fs-12` 不存在（令牌只有 11/12/14/16…）⇒ 退回 12 */
   font-size: var(--nb-fs-12);
   font-style: italic;
   line-height: var(--nb-lh-body);
@@ -4853,7 +4854,7 @@ textarea,
   background: var(--nb-surface-2, rgba(255, 255, 255, 0.06));
   border: 1px solid var(--nb-glass-border);
   color: var(--nb-text-3);
-  /* ★ 用 14 不用 15：项目里没有 `--nb-fs-15`（只有 11/12/14/16），
+  /* ★ 用 14 不用 15：项目里没有 `--nb-fs-14`（只有 11/12/14/16），
      引用不存在的 token 会**静默退回**浏览器默认字体（§73 那个坑） */
   font-size: var(--nb-fs-14);
   line-height: 1;
@@ -5847,4 +5848,219 @@ textarea,
   color: var(--nb-text-3);
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/*
+ * 功能
+ * 账户页（v0.2.4）的卡片布局与横拖护栏。
+ *
+ * 注意事项
+ * 设备行沿用 `.nb-listitem`，外层的 `.nb-account-devices` 只做分组，不再画
+ * 一层边框（否则设备卡会变成双层圆角）。`touch-action: pan-y` 限制这些行
+ * 只吃纵向手势，横向位移交还给浏览器/系统，不再被当成可拖动内容。
+ *
+ * 踩过的坑
+ * 2026-11-28 用户报「按住登录设备能左右拖动」：设备行没有限制手势方向，
+ * Android WebView 把横向拖动解释成页面平移/文本拖动。这里同时禁掉
+ * 文字选择与原生拖拽，只留纵向滚动。
+ */
+.nb-account-card {
+  margin: 0 0 10px;
+  border: 1px solid var(--nb-glass-border);
+  border-radius: var(--nb-radius-lg);
+  background: var(--nb-surface-1);
+  overflow: hidden;
+}
+
+.nb-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nb-sp-3);
+  padding: 14px var(--nb-sp-4);
+}
+
+.nb-account-row + .nb-account-row {
+  border-top: 1px solid var(--nb-glass-border);
+}
+
+.nb-account-label {
+  flex: none;
+  color: var(--nb-text-2);
+  font-size: var(--nb-fs-14);
+}
+
+.nb-account-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nb-text-1);
+  font-size: var(--nb-fs-14);
+}
+
+.nb-account-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--nb-fs-12);
+}
+
+.nb-account-actions {
+  margin: 8px 0 4px;
+}
+
+.nb-account-devices {
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.nb-account-device-list {
+  margin: 0 0 var(--nb-sp-3);
+  border: 1px solid var(--nb-glass-border);
+  border-radius: var(--nb-radius-lg);
+  background: var(--nb-surface-1);
+  padding: 0;
+  overflow: hidden;
+  touch-action: pan-y;
+  overscroll-behavior-x: none;
+}
+
+.nb-account-devices .nb-note {
+  margin: 0 0 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--nb-glass-border);
+  border-radius: var(--nb-radius-lg);
+  background: var(--nb-surface-1);
+}
+
+.nb-account-device-list .nb-listitem {
+  width: auto;
+  margin-bottom: 0;
+  padding: 10px var(--nb-sp-4);
+  touch-action: pan-y;
+  overscroll-behavior-x: none;
+  -webkit-user-drag: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nb-account-device-list .nb-listitem-main {
+  min-width: 0;
+}
+
+.nb-account-device-list .nb-tag[data-role='account-session-current'] {
+  flex: none;
+  padding: 3px 8px;
+  white-space: nowrap;
+  color: var(--nb-info);
+  background: rgba(96, 165, 250, 0.14);
+  border-color: rgba(96, 165, 250, 0.3);
+}
+
+.nb-account-devices .nb-tag-row {
+  margin: 0 0 var(--nb-sp-3);
+}
+
+/* 账户页自己的分组节奏：比通用设置页紧一档，否则一屏放不下仓库卡片 */
+.nb-repo .nb-settings-group {
+  margin: 8px 0 4px;
+  padding-top: 8px;
+}
+
+.nb-repo .nb-group-title-row {
+  margin: 8px 0 4px;
+  padding-top: 8px;
+}
+
+.nb-account-logout {
+  margin: 4px 0 10px;
+}
+
+.nb-account-repos {
+  overflow: hidden;
+}
+
+.nb-account-repos .nb-list {
+  padding: 0;
+  overflow: visible;
+}
+
+.nb-account-repos .nb-listitem {
+  width: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.nb-account-repos .nb-listitem + .nb-listitem {
+  border-top: 1px solid var(--nb-glass-border);
+}
+
+.nb-repo .nb-scroll {
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+  touch-action: pan-y;
+}
+
+/* 服务商/登录表单的字段也收进卡片，和账户卡、设备卡同一套圆角与边框 */
+.nb-repo .nb-field {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nb-sp-3);
+  padding: var(--nb-sp-3) var(--nb-sp-4);
+  margin-bottom: var(--nb-sp-3);
+  border: 1px solid var(--nb-glass-border);
+  border-radius: var(--nb-radius-lg);
+  background: var(--nb-surface-1);
+}
+
+.nb-repo .nb-field-label {
+  flex: none;
+}
+
+.nb-repo .nb-field-body {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+/* ── 2026-11-29：API/语音的服务商改成下拉 ──
+ *
+ * 行列表仍然在 DOM 里（hidden），只承担状态与草稿；界面上由上面的
+ * 原生 select 选择。这样一页只剩一块配置，保存按钮就在下面。
+ */
+.nb-src-item[hidden] {
+  display: none;
+}
+
+.nb-config-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nb-sp-3);
+  margin: 0 0 var(--nb-sp-3);
+  padding: var(--nb-sp-3) var(--nb-sp-4) var(--nb-sp-4);
+  border: 1px solid var(--nb-glass-border);
+  border-radius: var(--nb-radius-lg);
+  background: var(--nb-surface-2);
+}
+
+.nb-config-card[hidden] {
+  display: none;
+}
+
+/*
+ * 嵌在「我的」页收纳项里的页面：保存条吸在滚动区底部。
+ *
+ * 页面本身不高，但用户从小屏进来时仍可能先看到键盘/滚动位置不对，
+ * 吸底能保证「保存」始终可点。
+ */
+.nb-acc-panel .nb-page-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  background: var(--nb-surface-1);
+  border-top: 1px solid var(--nb-glass-border);
 }
